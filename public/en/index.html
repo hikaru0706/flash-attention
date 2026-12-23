@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlashAttention 1, 2 &amp; 3 Visualized | SRAM Tiling &amp; Online Softmax Lab</title>
+<meta name="description" content="Interactive FlashAttention 1/2/3 guide: HBM-to-SRAM tiling animation, exact Online Softmax derivation in KaTeX, 4-element worked proof, RTX 5070 to B200 memory &amp; HBM I/O calculator, and Triton kernel.">
+<link rel="canonical" href="https://researchnote.org/flash-attention/en/">
+<link rel="alternate" hreflang="ja" href="https://researchnote.org/flash-attention/">
+<link rel="alternate" hreflang="en" href="https://researchnote.org/flash-attention/en/">
+<link rel="alternate" hreflang="x-default" href="https://researchnote.org/flash-attention/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Research Note">
+<meta property="og:title" content="FlashAttention 1, 2 &amp; 3 Visualized | SRAM Tiling &amp; Online Softmax Lab">
+<meta property="og:description" content="How FlashAttention achieves exact O(N) memory attention without materializing N×N matrices in HBM — interactive animation, KaTeX proof, and GPU Roofline calculator.">
+<meta property="og:url" content="https://researchnote.org/flash-attention/en/">
+<meta property="og:image" content="https://researchnote.org/flash-attention/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}],throwOnError:false});"></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "FlashAttention 1, 2 & 3 Visualized | SRAM Tiling, Online Softmax & GPU Memory Calculator", "description": "Interactive visual guide to FlashAttention-1 (NeurIPS 2022), FlashAttention-2 (ICLR 2024), and FlashAttention-3 (NeurIPS 2024): HBM-to-SRAM tiling animation, exact Online Softmax derivation, 4-element numerical proof, RTX 5070 to B200 Roofline calculator, and Triton kernel.", "url": "https://researchnote.org/flash-attention/en/", "inLanguage": "en", "datePublished": "2026-12-23", "dateModified": "2026-12-23", "author": {"@type": "Person", "name": "Hikaru Miyashita", "url": "https://researchnote.org/about/"}, "about": [{"@type": "Thing", "name": "FlashAttention"}, {"@type": "Thing", "name": "GPU Architecture"}, {"@type": "Thing", "name": "Online Softmax"}, {"@type": "Thing", "name": "Transformer"}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Is FlashAttention an approximation or exact attention?", "acceptedAnswer": {"@type": "Answer", "text": "FlashAttention is 100% exact attention (up to floating-point rounding). Using Online Softmax with the rescaling factor exp(m_old - m_new), it incrementally corrects running maxima and normalization denominators block by block without ever materializing the N x N attention matrix in HBM."}}, {"@type": "Question", "name": "Why is FlashAttention faster even though it recomputes S and P during backpropagation?", "acceptedAnswer": {"@type": "Answer", "text": "Modern GPUs are heavily memory-bandwidth bound for standard attention. Recomputing small tiles inside fast on-chip SRAM (20-33 TB/s) avoids round-tripping O(N^2) matrices to slow HBM (1-3 TB/s), making total wall-clock time much faster despite extra FLOPs."}}, {"@type": "Question", "name": "What are the key differences between FlashAttention-1, 2, and 3?", "acceptedAnswer": {"@type": "Answer", "text": "FA-1 introduced IO-aware SRAM tiling, Online Softmax, and backward recomputation for O(N) memory. FA-2 swapped loop order (outer Q, inner K/V), parallelized across sequence length, split Q across warps, and cut non-matmul FLOPs for ~2x speedup. FA-3 exploited Hopper (H100) TMA/WGMMA producer-consumer asynchrony, GEMM/Softmax ping-pong overlap, and incoherent FP8 quantization to reach 75-85% of H100 peak FLOPs."}}]}</script>
+<style>
+:root{
+  color-scheme:light;
+  --bg:#f4f5f7; --paper:#ffffff; --ink:#171c26; --sub:#525d70; --line:#d8dde6;
+  --hero:#0c1220; --acc:#2563eb; --acc-soft:#e6effd; --green:#059669; --warm:#d97706; --red:#dc2626; --purple:#7c3aed;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;
+    --bg:#0e1118; --paper:#161b26; --ink:#e9edf5; --sub:#9aa4b8; --line:#293245;
+    --hero:#080c16; --acc:#60a5fa; --acc-soft:#1a2944; --green:#34d399; --warm:#fbbf24; --red:#f87171; --purple:#a78bfa;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif;line-height:1.82;font-size:16px}
+a{color:var(--acc)}
+code,pre{font-family:"SFMono-Regular",Menlo,Consolas,monospace}
+:not(pre)>code{background:var(--acc-soft);padding:1px 6px;border-radius:4px;font-size:.88em}
+pre{background:#0d1322;color:#e2e8f0;padding:16px 18px;border-radius:10px;overflow-x:auto;font-size:13.2px;line-height:1.65;border:1px solid #1e293b}
+.wrap{max-width:1040px;margin:0 auto;padding:0 20px}
+header.hero{background:var(--hero);color:#f3f4f6;padding:46px 0 40px;border-bottom:4px solid var(--acc)}
+.eyebrow{font-size:12.5px;letter-spacing:.11em;color:#60a5fa;margin:0 0 8px;text-transform:uppercase;font-weight:700}
+.hero h1{font-size:clamp(24px,4.6vw,38px);line-height:1.3;margin:0 0 12px}
+.hero .lead{font-size:15.5px;max-width:54em;margin:0 0 18px;color:#cbd5e1}
+.pills{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px}
+.pills span{font-size:12.5px;padding:3px 10px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#e2e8f0}
+.hero-links{display:flex;flex-wrap:wrap;gap:10px}
+.btn{display:inline-block;padding:8px 16px;border-radius:999px;font-size:13.5px;font-weight:700;text-decoration:none;border:1px solid #475569;color:#f3f4f6;cursor:pointer;background:transparent}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn.sm{padding:6px 12px;font-size:12.5px;color:var(--ink);border-color:var(--line);background:var(--paper)}
+.btn.sm.on{background:var(--acc);border-color:var(--acc);color:#fff}
+main{padding:16px 0 64px}
+section{margin:48px 0}
+h2{font-size:22px;line-height:1.4;margin:0 0 14px;padding-top:10px;border-top:3px solid var(--ink)}
+h2 .no{color:var(--acc);margin-right:.4em}
+h3{font-size:17.5px;margin:0 0 8px}
+p{margin:0 0 .9em}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:14px 0}
+.lab-shell{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:0 6px 24px rgba(15,23,42,.06)}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.sim-canvas-wrap{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#0b101d}
+.sim-canvas-wrap canvas{display:block;width:100%;height:auto}
+.stats-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:12px}
+.stat{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.stat .k{font-size:11.5px;color:var(--sub);display:block}
+.stat .v{font-size:16.5px;font-weight:700;font-variant-numeric:tabular-nums}
+.calc-grid{display:grid;grid-template-columns:1fr 1.15fr;gap:18px;align-items:start}
+@media (max-width:820px){.calc-grid{grid-template-columns:1fr}}
+.ctrl{display:flex;align-items:center;gap:10px;font-size:13.5px;margin:9px 0}
+.ctrl span.lbl{min-width:128px;color:var(--sub)}
+.ctrl input[type=range]{flex:1;accent-color:var(--acc)}
+.ctrl select{flex:1;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--paper);color:var(--ink);font-size:13.5px}
+.ctrl .val{min-width:74px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+.bar-wrap{margin:10px 0}
+.bar-lbl{display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;font-weight:700}
+.bar-track{height:22px;background:var(--bg);border:1px solid var(--line);border-radius:999px;overflow:hidden}
+.bar-fill{height:100%;border-radius:999px;transition:width .25s}
+.formula-card{background:var(--paper);border-left:4px solid var(--acc);border-top:1px solid var(--line);border-right:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0 10px 10px 0;padding:15px 18px;margin:14px 0;overflow-x:auto}
+.tip-box{background:rgba(5,150,105,.08);border-left:4px solid var(--green);padding:13px 16px;border-radius:0 10px 10px 0;margin:14px 0}
+.warn-box{background:rgba(220,38,38,.07);border-left:4px solid var(--red);padding:13px 16px;border-radius:0 10px 10px 0;margin:14px 0}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+table{width:100%;border-collapse:collapse;font-size:13.8px;margin:12px 0;background:var(--paper)}
+th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+th{background:var(--bg);font-weight:700}
+details{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+summary{font-weight:700;cursor:pointer}
+.note{font-size:13.5px;color:var(--sub)}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <p class="eyebrow">IO-AWARE GPU ALGORITHM &amp; TRANSFORMER ARCHITECTURE</p>
+    <h1>FlashAttention 1, 2 &amp; 3 Visualized<br>SRAM Tiling &amp; Online Softmax Lab</h1>
+    <p class="lead">FlashAttention is not an approximation. It computes <strong>exact attention</strong> while keeping all intermediate \(N	imes N\) scores inside fast on-chip SRAM — eliminating \(\Theta(N^2)\) HBM reads/writes via <strong>tiling + Online Softmax + backward recomputation</strong>.</p>
+    <div class="pills">
+      <span>Dao et al. NeurIPS 2022 (FA-1)</span>
+      <span>Dao ICLR 2024 (FA-2)</span>
+      <span>Shah et al. NeurIPS 2024 (FA-3)</span>
+      <span>Exact Attention</span>
+      <span>Memory O(N²) → O(N)</span>
+    </div>
+    <div class="hero-links">
+      <a class="btn primary" href="#lab-anim">Run SRAM Tiling Animation ↓</a>
+      <a class="btn" href="#lab-calc">GPU Memory &amp; I/O Calculator</a>
+      <a class="btn" href="#math">Online Softmax Proof</a>
+      <a class="btn" href="../">日本語版 →</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+<section id="lab-anim">
+  <h2><span class="no">01</span>Interactive Lab 1: HBM ↔ SRAM Tiling Animation</h2>
+  <p>Switch between <strong>Standard Attention</strong> (materializing giant \(N	imes N\) matrices in slow HBM), <strong>FlashAttention-1</strong> (outer loop over \(K, V\)), and <strong>FlashAttention-2</strong> (outer loop over \(Q\) — single write of \(O_i\)).</p>
+  <div class="lab-shell">
+    <div class="toolbar">
+      <button type="button" class="btn sm" data-mode="standard">Standard Attention (O(N²) HBM)</button>
+      <button type="button" class="btn sm" data-mode="fa1">FlashAttention-1 (Outer K,V)</button>
+      <button type="button" class="btn sm on" data-mode="fa2">FlashAttention-2 (Outer Q)</button>
+      <span style="flex:1"></span>
+      <button type="button" class="btn sm" id="btnPlay">⏸ Pause</button>
+      <button type="button" class="btn sm" id="btnStep">Step →</button>
+      <button type="button" class="btn sm" id="btnResetAnim">Reset</button>
+    </div>
+    <div class="sim-canvas-wrap"><canvas id="cvAnim" width="960" height="410"></canvas></div>
+    <div class="stats-row">
+      <div class="stat"><span class="k">Step</span><span class="v" id="stStep">—</span></div>
+      <div class="stat"><span class="k">Active Tile (i, j)</span><span class="v" id="stTile">—</span></div>
+      <div class="stat"><span class="k">N×N HBM Materialization</span><span class="v" id="stMat">—</span></div>
+      <div class="stat"><span class="k">Relative HBM I/O</span><span class="v" id="stIo">—</span></div>
+    </div>
+    <p class="note" id="stExplain" style="margin:10px 0 0">—</p>
+  </div>
+</section>
+
+<section id="math">
+  <h2><span class="no">02</span>Exact Online Softmax Derivation</h2>
+  <div class="formula-card">
+    <h3>Block-Wise Exact Rescaling (Core 4 Equations)</h3>
+    $$m_{ij} = \mathrm{rowmax}(S_{ij}), \qquad m_i^{\text{new}} = \max\!\big(m_i^{\text{old}},\; m_{ij}\big)$$
+    $$\tilde{P}_{ij} = \exp\!\big(S_{ij} - m_i^{\text{new}}\big), \qquad \alpha = \exp\!\big(m_i^{\text{old}} - m_i^{\text{new}}\big)$$
+    $$\ell_i^{\text{new}} = \alpha\,\ell_i^{\text{old}} + \mathrm{rowsum}(\tilde{P}_{ij})$$
+    $$\tilde{O}_i^{\text{new}} = \alpha\,\tilde{O}_i^{\text{old}} + \tilde{P}_{ij} V_j \qquad \xrightarrow{\text{once after loop}} \qquad O_i = \mathrm{diag}(\ell_i)^{-1}\,\tilde{O}_i$$
+    <p class="note">Exact 4-element check: with \(\mathbf{s}=[1,3,2,4]\) and \(\mathbf{v}=[10,20,30,40]\) split into two tiles, Block 1 gives \(m_1=3, \ell_1=1.135335, \tilde{O}_1=21.353353\). Block 2 updates \(m_2=4, \alpha=e^{-1}, \ell_2=1.553002, \tilde{O}_2=51.915518 \implies O = 51.915518 / 1.553002 = \mathbf{33.429142}\) — matching full Softmax to every digit.</p>
+  </div>
+</section>
+
+<section id="lab-calc">
+  <h2><span class="no">03</span>Interactive Lab 2: GPU Memory, HBM I/O &amp; Roofline Calculator</h2>
+  <div class="lab-shell">
+    <div class="calc-grid">
+      <div>
+        <div class="ctrl"><span class="lbl">GPU Target</span>
+          <select id="gpuSel">
+            <option value="rtx5070">RTX 5070 (12GB GDDR7, 672 GB/s)</option>
+            <option value="rtx4090">RTX 4090 (24GB GDDR6X, 1.0 TB/s)</option>
+            <option value="a100">A100 80GB (HBM2e, 2.0 TB/s)</option>
+            <option value="h100" selected>H100 SXM (80GB HBM3, 3.35 TB/s)</option>
+            <option value="b200">B200 (192GB HBM3e, 8.0 TB/s)</option>
+          </select>
+        </div>
+        <div class="ctrl"><span class="lbl">Seq Length N</span><input type="range" id="seqPow" min="9" max="16" step="1" value="13"><span class="val" id="vSeq">8,192</span></div>
+        <div class="ctrl"><span class="lbl">Batch Size B</span><input type="range" id="batch" min="1" max="32" step="1" value="4"><span class="val" id="vBatch">4</span></div>
+        <div class="ctrl"><span class="lbl">Heads H</span><input type="range" id="heads" min="4" max="64" step="4" value="32"><span class="val" id="vHeads">32</span></div>
+        <div class="ctrl"><span class="lbl">Head Dim d</span><input type="range" id="hdim" min="64" max="256" step="64" value="128"><span class="val" id="vHdim">128</span></div>
+        <div class="ctrl"><span class="lbl">Precision</span>
+          <select id="dtype">
+            <option value="2" selected>FP16 / BF16 (2 B)</option>
+            <option value="1">FP8 (1 B — FA-3)</option>
+            <option value="4">FP32 (4 B)</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <div class="bar-wrap"><div class="bar-lbl"><span>Standard Attention Activation</span><span id="lblStdMem">—</span></div><div class="bar-track"><div class="bar-fill" id="barStd" style="background:#dc2626;width:80%"></div></div></div>
+        <div class="bar-wrap"><div class="bar-lbl"><span>FlashAttention Activation</span><span id="lblFaMem">—</span></div><div class="bar-track"><div class="bar-fill" id="barFa" style="background:#059669;width:8%"></div></div></div>
+        <div class="stats-row">
+          <div class="stat"><span class="k">Memory Reduction</span><span class="v" id="cMemRatio">—</span></div>
+          <div class="stat"><span class="k">HBM I/O Reduction</span><span class="v" id="cIoRatio">—</span></div>
+          <div class="stat"><span class="k">Std Intensity</span><span class="v" id="cAiStd">—</span></div>
+          <div class="stat"><span class="k">FA Intensity</span><span class="v" id="cAiFa">—</span></div>
+        </div>
+        <div class="tip-box" id="cVerdict" style="margin-top:12px">—</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="compare">
+  <h2><span class="no">04</span>FlashAttention-1 vs 2 vs 3 Summary</h2>
+  <table>
+    <thead><tr><th>Version</th><th>Target GPU</th><th>Core Innovation</th><th>Peak Utilization</th></tr></thead>
+    <tbody>
+      <tr><td><strong>FA-1 (NeurIPS 2022)</strong></td><td>Ampere (A100)</td><td>SRAM tiling + Online Softmax + backward recomputation</td><td>~25–40%</td></tr>
+      <tr><td><strong>FA-2 (ICLR 2024)</strong></td><td>Ampere / Ada / Hopper</td><td>Outer-Q loop, sequence-length parallelism, Split-Q warps, less non-matmul FLOPs</td><td>~50–73% (A100)</td></tr>
+      <tr><td><strong>FA-3 (NeurIPS 2024)</strong></td><td>Hopper (H100)</td><td>TMA/WGMMA producer-consumer warp specialization, GEMM/Softmax overlap, Hadamard FP8</td><td>~75–85% (H100)</td></tr>
+    </tbody>
+  </table>
+</section>
+</main>
+<script>
+(() => {
+  // ===== LAB 1: HBM <-> SRAM Tiling Animation =====
+  const cv = document.getElementById('cvAnim');
+  const ctx = cv.getContext('2d');
+  const GRID = 4; // 4x4 tiles
+  let mode = 'fa2';
+  let step = 0;
+  let playing = true;
+  let timer = null;
+
+  function maxSteps() {
+    if (mode === 'standard') return 4;
+    return GRID * GRID;
+  }
+
+  function stepInfo() {
+    if (mode === 'standard') {
+      const stages = [
+        {name:'1/4: S = QKᵀ を計算して HBM へ書き出し', tile:'全 N×N 行列', mat:'書き出し発生！(N×N)', io:'Read Q,K + Write S (N²)', desc:'Standard Attention uses N×N の巨大行列 S をそのまま遅い HBM へ書き出します。'},
+        {name:'2/4: HBM から S を再読込 → Softmax → P を HBM へ書出', tile:'全 N×N 行列', mat:'書き出し発生！(2×N×N)', io:'Read S (N²) + Write P (N²)', desc:'Softmax のためだけに巨大な S を HBM から読み直し、P をまた HBM へ書きます。'},
+        {name:'3/4: HBM から P, V を読み込み O = PV を計算', tile:'全 N×N 行列', mat:'HBM 圧迫中 (N×N)', io:'Read P (N²), V + Write O', desc:'すでに HBM 帯域が飽和し、高速な Tensor Core はデータ待ちで遊んでいます。'},
+        {name:'4/4: 完了（学習時は逆伝播のため P を HBM に保持）', tile:'完了', mat:'O(N²) メモリ消費！', io:'合計 ~4N² 回の HBM 往復', desc:'シーケンス長 N が 2 倍になるとメモリも HBM 通信も 4 倍に爆発し、すぐ OOM します。'},
+      ];
+      return stages[step % 4];
+    }
+    const idx = step % (GRID * GRID);
+    let i, j;
+    if (mode === 'fa1') {
+      j = Math.floor(idx / GRID);
+      i = idx % GRID;
+      return {
+        name: `ステップ ${idx + 1} / ${GRID * GRID}（外ループ K_${j},V_${j} → 内ループ Q_${i}）`,
+        tile: `Q_${i} × K_${j}, V_${j}`,
+        mat: 'ゼロ！（SRAM 内で即時破棄）',
+        io: `累積タイル転送 ${(idx + 1)} / 16（O_${i} は毎回 HBM 更新）`,
+        desc: `FA-1：K_${j}, V_${j} を SRAM に置き、Q_${i} を順に読み込みます。S_${i}${j} は SRAM 上で Online Softmax に吸収されて消えるため、HBM に N×N は一切書きません。ただし O_${i} の読み書きが外側ループ分だけ発生します。`,
+        i, j
+      };
+    }
+    i = Math.floor(idx / GRID);
+    j = idx % GRID;
+    return {
+      name: `ステップ ${idx + 1} / ${GRID * GRID}（外ループ Q_${i} → 内ループ K_${j},V_${j}）`,
+      tile: `Q_${i} × K_${j}, V_${j}`,
+      mat: 'ゼロ！（SRAM 内で即時破棄）',
+      io: `Q_${i}, O_${i} は SRAM 常駐（最後に 1 回だけ HBM 書出）`,
+      desc: `FA-2：Q_${i} と未正規化出力 Õ_${i} を SRAM に常駐させ、K_${j}, V_${j} をストリーム読込。α = exp(m_old − m_new) で過去ブロックを厳密修正し、j=3 完了時だけ l_${i} で割って HBM へ書き出します！`,
+      i, j
+    };
+  }
+
+  function drawBox(x, y, w, h, fill, stroke, radius=8) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, radius);
+    ctx.fillStyle = fill; ctx.fill();
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke(); }
+  }
+
+  function drawAnim() {
+    const info = stepInfo();
+    ctx.fillStyle = '#0b101d';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+
+    // Left panel: HBM
+    drawBox(18, 18, 430, 374, '#131b2e', '#f87171', 14);
+    ctx.fillStyle = '#f87171';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('HBM（大容量・低速：0.6〜3.3 TB/s）', 34, 46);
+
+    // Right panel: On-Chip SRAM
+    drawBox(520, 18, 422, 374, '#0f2422', '#34d399', 14);
+    ctx.fillStyle = '#34d399';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('On-Chip SRAM（極小・超高速：~20–33 TB/s）', 536, 46);
+
+    // Transfer arrows in middle
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(454, 175); ctx.lineTo(510, 175); ctx.stroke();
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath(); ctx.moveTo(515, 175); ctx.lineTo(503, 168); ctx.lineTo(503, 182); ctx.closePath(); ctx.fill();
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText(mode === 'standard' ? '巨大 N²' : '小タイル', 458, 160);
+
+    // Draw Q, K, V, O strips in HBM
+    const drawStrip = (label, x, y, activeIdx, col) => {
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText(label, x + 14, y - 6);
+      for (let t = 0; t < GRID; t++) {
+        const isAct = activeIdx === t || activeIdx === -2;
+        drawBox(x, y + t * 34, 46, 28, isAct ? col : '#1e293b', isAct ? '#fff' : '#475569', 5);
+        ctx.fillStyle = isAct ? '#fff' : '#94a3b8';
+        ctx.font = 'bold 11px monospace';
+        ctx.fillText(`${label}${t}`, x + 12, y + t * 34 + 18);
+      }
+    };
+
+    const qAct = mode === 'standard' ? -2 : info.i;
+    const kvAct = mode === 'standard' ? -2 : info.j;
+    drawStrip('Q', 36, 86, qAct, '#2563eb');
+    drawStrip('K', 94, 86, kvAct, '#7c3aed');
+    drawStrip('V', 152, 86, kvAct, '#059669');
+    drawStrip('O', 210, 86, mode === 'standard' ? (step >= 2 ? -2 : -1) : info.i, '#d97706');
+
+    // Middle HBM area: N x N matrix status
+    const mx = 276, my = 86, mw = 152, mh = 152;
+    if (mode === 'standard') {
+      drawBox(mx, my, mw, mh, step >= 0 ? 'rgba(220,38,38,0.28)' : '#1e293b', '#ef4444', 8);
+      ctx.fillStyle = '#fca5a5';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText('S, P (N × N)', mx + 32, my + 66);
+      ctx.font = '12px sans-serif';
+      ctx.fillText('HBM に実体化！', mx + 28, my + 90);
+      ctx.fillText('O(N²) で OOM 原因', mx + 20, my + 112);
+    } else {
+      drawBox(mx, my, mw, mh, '#0f172a', '#334155', 8);
+      ctx.fillStyle = '#34d399';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText('N × N 行列なし', mx + 26, my + 64);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('HBM に保存するのは', mx + 18, my + 88);
+      ctx.fillText('O と L = m+log(l)', mx + 20, my + 108);
+      ctx.fillText('のみ → O(N)', mx + 38, my + 128);
+    }
+
+    // Completed tile map (bottom of HBM panel, conceptual progress)
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('計算進捗（概念上の (i, j) ブロック対応）', 36, 260);
+    for (let r = 0; r < GRID; r++) {
+      for (let c = 0; c < GRID; c++) {
+        let done = false, cur = false;
+        if (mode === 'standard') {
+          done = step >= 2; cur = step < 2;
+        } else if (mode === 'fa1') {
+          const id = c * GRID + r;
+          done = id < step; cur = id === step;
+        } else {
+          const id = r * GRID + c;
+          done = id < step; cur = id === step;
+        }
+        const bx = 36 + c * 32, by = 272 + r * 26;
+        drawBox(bx, by, 26, 20, cur ? '#fbbf24' : (done ? '#10b981' : '#1e293b'), cur ? '#fff' : '#334155', 4);
+      }
+    }
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('■ 黄 = 現在処理中', 180, 294);
+    ctx.fillText('■ 緑 = 計算完了', 180, 318);
+    ctx.fillText(mode === 'fa2' ? '※FA-2は行ごと独立並列' : (mode === 'fa1' ? '※FA-1は列ごと外側ループ' : '※標準は一括でHBM往復'), 180, 344);
+
+    // Right panel (SRAM) contents
+    if (mode === 'standard') {
+      drawBox(540, 86, 382, 130, '#1e293b', '#64748b', 10);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText('標準 Attention の SRAM 使い方（非効率）', 560, 118);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '13px sans-serif';
+      ctx.fillText('1. QKᵀ の一部を計算 → すぐ HBM へ書き戻す', 560, 148);
+      ctx.fillText('2. Softmax で HBM から再読込 → また HBM へ書戻', 560, 174);
+      ctx.fillText('3. Tensor Core は大半の時間メモリ待ち', 560, 200);
+    } else {
+      drawBox(540, 74, 110, 62, '#1d4ed8', '#93c5fd', 8);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 14px monospace';
+      ctx.fillText(`Q_${info.i}`, 580, 100);
+      ctx.font = '11px sans-serif'; ctx.fillText(mode === 'fa2' ? 'SRAM常駐' : '都度読込', 568, 122);
+
+      drawBox(666, 74, 110, 62, '#6d28d9', '#c4b5fd', 8);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 14px monospace';
+      ctx.fillText(`K_${info.j}`, 706, 100);
+      ctx.font = '11px sans-serif'; ctx.fillText(mode === 'fa1' ? 'SRAM常駐' : 'ストリーム', 690, 122);
+
+      drawBox(792, 74, 126, 62, '#047857', '#6ee7b7', 8);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 14px monospace';
+      ctx.fillText(`V_${info.j}`, 840, 100);
+      ctx.font = '11px sans-serif'; ctx.fillText(mode === 'fa1' ? 'SRAM常駐' : 'ストリーム', 824, 122);
+
+      // On-chip fused computation box
+      drawBox(540, 156, 378, 214, '#132a26', '#34d399', 10);
+      ctx.fillStyle = '#6ee7b7';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText(`SRAM 内 Fused 演算（タイル (${info.i}, ${info.j})）`, 558, 184);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '13px monospace';
+      ctx.fillText(`1. S_${info.i}${info.j} = Q_${info.i} · K_${info.j}ᵀ / √d   (Tensor Core)`, 558, 216);
+      ctx.fillText(`2. m_new = max(m_${info.i}, rowmax(S_${info.i}${info.j}))`, 558, 244);
+      ctx.fillText(`3. α = exp(m_old - m_new)   ← 過去を修正`, 558, 272);
+      ctx.fillText(`4. l_${info.i} ← α·l_${info.i} + rowsum(exp(S - m_new))`, 558, 300);
+      ctx.fillText(`5. Õ_${info.i} ← α·Õ_${info.i} + P̃_${info.i}${info.j} · V_${info.j}`, 558, 328);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 12px sans-serif';
+      const tailNote = mode === 'fa2'
+        ? (info.j === GRID - 1 ? `★ j=3 完了！ここで 1 回だけ O_${info.i} = Õ_${info.i} / l_${info.i} を HBM へ書出` : '※ Õ はまだ HBM に書かず SRAM 内に保持')
+        : `※ FA-1: O_${info.i} を HBM へ中間更新（FA-2 で改善）`;
+      ctx.fillText(tailNote, 558, 356);
+    }
+
+    document.getElementById('stStep').textContent = info.name;
+    document.getElementById('stTile').textContent = info.tile;
+    document.getElementById('stMat').textContent = info.mat;
+    document.getElementById('stIo').textContent = info.io;
+    document.getElementById('stExplain').textContent = info.desc;
+  }
+
+  function tick() {
+    step = (step + 1) % maxSteps();
+    drawAnim();
+  }
+  function startTimer() {
+    stopTimer();
+    timer = setInterval(tick, 1250);
+  }
+  function stopTimer() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  document.querySelectorAll('[data-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-mode]').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      mode = btn.dataset.mode;
+      step = 0;
+      drawAnim();
+    });
+  });
+  document.getElementById('btnPlay').addEventListener('click', e => {
+    playing = !playing;
+    e.target.textContent = playing ? '⏸ Pause' : '▶ Play';
+    if (playing) startTimer(); else stopTimer();
+  });
+  document.getElementById('btnStep').addEventListener('click', () => {
+    playing = false;
+    document.getElementById('btnPlay').textContent = '▶ Play';
+    stopTimer();
+    tick();
+  });
+  document.getElementById('btnResetAnim').addEventListener('click', () => {
+    step = 0;
+    drawAnim();
+  });
+  drawAnim();
+  startTimer();
+
+  // ===== LAB 2: GPU Memory & HBM IO Calculator =====
+  const GPUS = {
+    rtx5070: {name:'RTX 5070', vram:12, bw:672, sramKB:128, tflops:61.7},
+    rtx5090: {name:'RTX 5090', vram:32, bw:1792, sramKB:128, tflops:209.5},
+    a100:    {name:'A100 80GB', vram:80, bw:2039, sramKB:192, tflops:312},
+    h100:    {name:'H100 80GB', vram:80, bw:3350, sramKB:228, tflops:989},
+    b200:    {name:'B200 192GB', vram:192, bw:8000, sramKB:228, tflops:2250},
+  };
+
+  function fmtBytes(bytes) {
+    const gb = bytes / (1024 ** 3);
+    if (gb >= 1) return gb.toFixed(2) + ' GB';
+    const mb = bytes / (1024 ** 2);
+    return mb.toFixed(1) + ' MB';
+  }
+
+  function updateCalc() {
+    const gpu = GPUS[document.getElementById('gpuSel').value];
+    const N = 1 << (+document.getElementById('seqPow').value);
+    const B = +document.getElementById('batch').value;
+    const H = +document.getElementById('heads').value;
+    const d = +document.getElementById('hdim').value;
+    const dt = +document.getElementById('dtype').value;
+
+    document.getElementById('vSeq').textContent = N.toLocaleString();
+    document.getElementById('vBatch').textContent = B;
+    document.getElementById('vHeads').textContent = H;
+
+    // Standard Attention activation memory (training): Q,K,V,O (4*B*H*N*d*dt) + S,P (2*B*H*N*N*dt) + dropout mask (B*H*N*N*1)
+    const qkvoBytes = 4 * B * H * N * d * dt;
+    const stdMatBytes = B * H * N * N * (2 * dt + 1);
+    const stdMem = qkvoBytes + stdMatBytes;
+
+    // FlashAttention memory: Q,K,V,O + logsumexp L (FP32: B*H*N*4)
+    const faMem = qkvoBytes + B * H * N * 4;
+
+    // HBM IO (forward pass, bytes):
+    // Standard: read Q,K (2BHNd) + write S (BHN^2) + read S (BHN^2) + write P (BHN^2) + read P,V (BHN^2 + BHNd) + write O (BHNd)
+    const stdIo = (4 * B * H * N * d + 4 * B * H * N * N) * dt;
+    // FlashAttention-2: tiles B_r, B_c chosen to fit SRAM
+    const sramElems = (gpu.sramKB * 1024) / dt;
+    const bc = Math.max(32, Math.min(128, Math.floor(sramElems / (4 * d))));
+    const br = Math.max(32, Math.min(128, bc));
+    // Read Q once + write O once (2*BHNd) + for each Q block (N/Br), read K,V (2*N*d) -> 2*BHNd + 2*BH*(N/Br)*N*d
+    const faIo = (2 * B * H * N * d + 2 * B * H * (N / br) * N * d) * dt;
+
+    // Forward FLOPs: 4 * B * H * N * N * d (QK^T + PV)
+    const flops = 4 * B * H * N * N * d;
+    const aiStd = flops / stdIo;
+    const aiFa = flops / faIo;
+    const ridge = (gpu.tflops * 1e12) / (gpu.bw * 1e9);
+
+    const maxScale = Math.max(stdMem, gpu.vram * (1024 ** 3));
+    document.getElementById('lblStdMem').textContent = fmtBytes(stdMem) + (stdMem > gpu.vram * 1024**3 ? '  ⚠ OOM!' : '');
+    document.getElementById('lblFaMem').textContent = fmtBytes(faMem) + (faMem > gpu.vram * 1024**3 ? '  ⚠ OOM!' : '  ✓ Fits');
+    document.getElementById('barStd').style.width = Math.min(100, (stdMem / maxScale) * 100).toFixed(1) + '%';
+    document.getElementById('barFa').style.width = Math.max(2, Math.min(100, (faMem / maxScale) * 100)).toFixed(1) + '%';
+
+    document.getElementById('cMemRatio').textContent = (stdMem / faMem).toFixed(1) + '× smaller';
+    document.getElementById('cIoRatio').textContent = (stdIo / faIo).toFixed(1) + '× smaller';
+    document.getElementById('cAiStd').textContent = aiStd.toFixed(1) + ' FLOP/B';
+    document.getElementById('cAiFa').textContent = aiFa.toFixed(1) + ' FLOP/B';
+
+    const stdOom = stdMem > gpu.vram * 1024**3;
+    const faComputeBound = aiFa >= ridge;
+    document.getElementById('cVerdict').innerHTML =
+      `<strong>${gpu.name}（VRAM ${gpu.vram} GB, Ridge Point ≈ ${ridge.toFixed(0)} FLOP/B）</strong>：` +
+      (stdOom ? `Standard Attention <strong>OOMs at ${fmtBytes(stdMem)}</strong>, while FlashAttention needs only <strong>${fmtBytes(faMem)}</strong>.` : `Standard Attention uses ${fmtBytes(stdMem)}, whereas FlashAttention uses only ${fmtBytes(faMem)}.`) +
+      ` Arithmetic intensity jumps from ${aiStd.toFixed(1)} → <strong>${aiFa.toFixed(1)} FLOP/B</strong> to ` +
+      (faComputeBound ? '<strong>reaching the compute-bound Tensor Core regime</strong>!' : 'dramatically alleviating the HBM memory bottleneck.');
+  }
+
+  ['gpuSel','seqPow','batch','heads','hdim','dtype'].forEach(id => {
+    document.getElementById(id).addEventListener('input', updateCalc);
+    document.getElementById(id).addEventListener('change', updateCalc);
+  });
+  updateCalc();
+})();
+</script>
+<script async src="https://unei-dash.web.app/contact.js" data-site="flash-attention"></script>
+<script async src="https://unei-dash.web.app/pv.js" data-site="flash-attention"></script>
+</body>
+</html>

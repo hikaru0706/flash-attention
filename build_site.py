@@ -122,6 +122,9 @@ HTML_TEMPLATE = r'''<!doctype html>
 <title>FlashAttention 1・2・3 完全図解｜SRAM タイリング ＆ Online Softmax 実験室</title>
 <meta name="description" content="FlashAttention-1/2/3（Dao et al. 2022–2024）を HBM↔SRAM タイリングアニメーション、Online Softmax の KaTeX 厳密導出、4 要素手計算、RTX 5070〜B200 のメモリ・HBM I/O 計算機、Triton カーネル解説で完全理解。">
 <link rel="canonical" href="https://researchnote.org/flash-attention/">
+<link rel="alternate" hreflang="ja" href="https://researchnote.org/flash-attention/">
+<link rel="alternate" hreflang="en" href="https://researchnote.org/flash-attention/en/">
+<link rel="alternate" hreflang="x-default" href="https://researchnote.org/flash-attention/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Research Note">
 <meta property="og:title" content="FlashAttention 1・2・3 完全図解｜SRAM タイリング ＆ Online Softmax 実験室">
@@ -223,6 +226,7 @@ summary{font-weight:700;cursor:pointer}
       <a class="btn" href="#math">Online Softmax 導出</a>
       <a class="btn" href="#compare">FA-1 / 2 / 3 比較表</a>
       <a class="btn" href="https://researchnote.org/gpu/">関連：RTX 5070 GPU 解剖ノート →</a>
+      <a class="btn" href="en/">English Version →</a>
     </div>
   </div>
 </header>
@@ -834,7 +838,9 @@ def main():
     make_og_image(PUB / 'og.png')
     html_out = HTML_TEMPLATE.replace('__TECH_LD__', TECH_LD).replace('__FAQ_LD__', FAQ_LD)
     (PUB / 'index.html').write_text(html_out, encoding='utf-8')
-    print(f'Built flash-attention: {PUB / "index.html"} ({len(html_out)} bytes) + og.png')
+    import en_page
+    en_out = en_page.build_en(PUB, html_out)
+    print(f'Built flash-attention: {PUB / "index.html"} ({len(html_out)} bytes) + en/ ({len(en_out)} bytes) + og.png')
 
 
 if __name__ == '__main__':
