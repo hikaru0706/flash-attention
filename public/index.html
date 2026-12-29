@@ -63,6 +63,7 @@ p{margin:0 0 .9em}
 .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
 .sim-canvas-wrap{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#0b101d}
 .sim-canvas-wrap canvas{display:block;width:100%;height:auto}
+@media (max-width:760px){.sim-canvas-wrap{overflow-x:auto}.sim-canvas-wrap canvas{min-width:840px}}
 .stats-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:12px}
 .stat{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
 .stat .k{font-size:11.5px;color:var(--sub);display:block}
@@ -336,6 +337,7 @@ summary{font-weight:700;cursor:pointer}
       </tr>
     </tbody>
   </table>
+  <p class="note">この比較は 3 まで。Blackwell（B200）向けの FlashAttention-4 が 2026 年 3 月に公開されています（<a href="https://arxiv.org/abs/2603.05451">arXiv:2603.05451</a>）。</p>
 </section>
 
 <section id="triton">
@@ -698,10 +700,11 @@ def flash_attn_v2_fwd(Q, K, V, O, L, stride_qn, stride_kn, N, d: tl.constexpr,
     document.getElementById('cAiFa').textContent = aiFa.toFixed(1) + ' FLOP/B';
 
     const stdOom = stdMem > gpu.vram * 1024**3;
+    const faOom = faMem > gpu.vram * 1024**3;
     const faComputeBound = aiFa >= ridge;
     document.getElementById('cVerdict').innerHTML =
       `<strong>${gpu.name}（VRAM ${gpu.vram} GB, Ridge Point ≈ ${ridge.toFixed(0)} FLOP/B）</strong>：` +
-      (stdOom ? `標準 Attention は <strong>${fmtBytes(stdMem)} で即 OOM</strong> しますが、FlashAttention なら <strong>${fmtBytes(faMem)}</strong> で動作します。` : `標準 Attention は ${fmtBytes(stdMem)} 消費しますが、FlashAttention は ${fmtBytes(faMem)} で済みます。`) +
+      (faOom ? `標準 Attention は ${fmtBytes(stdMem)}、FlashAttention でも <strong>${fmtBytes(faMem)}</strong> が必要で、<strong>どちらもこの GPU 1 枚には載りません</strong>。` : stdOom ? `標準 Attention は <strong>${fmtBytes(stdMem)} で即 OOM</strong> しますが、FlashAttention なら <strong>${fmtBytes(faMem)}</strong> で動作します。` : `標準 Attention は ${fmtBytes(stdMem)} 消費しますが、FlashAttention は ${fmtBytes(faMem)} で済みます。`) +
       ` 算術強度は ${aiStd.toFixed(1)} → <strong>${aiFa.toFixed(1)} FLOP/B</strong> へ跳ね上がり、` +
       (faComputeBound ? '<strong>演算律速（Tensor Core フル稼働領域）へ到達</strong>します！' : 'メモリ律速の負荷を大幅に軽減できます。');
   }

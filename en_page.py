@@ -53,12 +53,124 @@ EN_FAQ_LD = json.dumps({
 }, ensure_ascii=False)
 
 
+# 日本語版の JS の文を英語に置き換える（図の中の文字・ステップの表示・計算機の結論）
+JS_EN = [
+    ("標準 Attention は ${fmtBytes(stdMem)}、FlashAttention でも <strong>${fmtBytes(faMem)}</strong> が必要で、<strong>どちらもこの GPU 1 枚には載りません</strong>。",
+     "Standard Attention needs ${fmtBytes(stdMem)} and FlashAttention still needs <strong>${fmtBytes(faMem)}</strong>, so <strong>neither fits on this single GPU</strong>."),
+    ("（VRAM ${gpu.vram} GB, Ridge Point ≈ ${ridge.toFixed(0)} FLOP/B）</strong>：",
+     " (VRAM ${gpu.vram} GB, Ridge Point ≈ ${ridge.toFixed(0)} FLOP/B)</strong>: "),
+    ("1/4: S = QKᵀ を計算して HBM へ書き出し",
+     "1/4: Compute S = QKᵀ, write it to HBM"),
+    ("2/4: HBM から S を再読込 → Softmax → P を HBM へ書出",
+     "2/4: Re-read S from HBM → Softmax → write P to HBM"),
+    ("3/4: HBM から P, V を読み込み O = PV を計算",
+     "3/4: Read P, V from HBM, compute O = PV"),
+    ("4/4: 完了（学習時は逆伝播のため P を HBM に保持）",
+     "4/4: Done (training keeps P in HBM for backward)"),
+    ("全 N×N 行列",
+     "Full N×N matrix"),
+    ("書き出し発生！(N×N)",
+     "Written! (N×N)"),
+    ("書き出し発生！(2×N×N)",
+     "Written! (2×N×N)"),
+    ("HBM 圧迫中 (N×N)",
+     "Occupying HBM (N×N)"),
+    ("O(N²) メモリ消費！",
+     "O(N²) memory used!"),
+    ("合計 ~4N² 回の HBM 往復",
+     "~4N² HBM transfers in total"),
+    ("tile:'完了'",
+     "tile:'Done'"),
+    ("標準 Attention は N×N の巨大行列 S をそのまま遅い HBM へ書き出します。",
+     "Standard Attention writes the huge N×N matrix S straight to slow HBM."),
+    ("Softmax のためだけに巨大な S を HBM から読み直し、P をまた HBM へ書きます。",
+     "It re-reads S from HBM just for the Softmax, then writes P back to HBM."),
+    ("すでに HBM 帯域が飽和し、高速な Tensor Core はデータ待ちで遊んでいます。",
+     "HBM bandwidth is saturated, so the fast Tensor Cores sit idle waiting for data."),
+    ("シーケンス長 N が 2 倍になるとメモリも HBM 通信も 4 倍に爆発し、すぐ OOM します。",
+     "Doubling the sequence length N quadruples both memory and HBM traffic, and it soon runs out of memory."),
+    ("ステップ ${idx + 1} / ${GRID * GRID}（外ループ K_${j},V_${j} → 内ループ Q_${i}）",
+     "Step ${idx + 1} / ${GRID * GRID} (outer K_${j},V_${j} → inner Q_${i})"),
+    ("ステップ ${idx + 1} / ${GRID * GRID}（外ループ Q_${i} → 内ループ K_${j},V_${j}）",
+     "Step ${idx + 1} / ${GRID * GRID} (outer Q_${i} → inner K_${j},V_${j})"),
+    ("ゼロ！（SRAM 内で即時破棄）",
+     "None (discarded inside SRAM)"),
+    ("累積タイル転送 ${(idx + 1)} / 16（O_${i} は毎回 HBM 更新）",
+     "Tile transfers ${(idx + 1)} / 16 (O_${i} updated in HBM every time)"),
+    ("FA-1：K_${j}, V_${j} を SRAM に置き、Q_${i} を順に読み込みます。S_${i}${j} は SRAM 上で Online Softmax に吸収されて消えるため、HBM に N×N は一切書きません。ただし O_${i} の読み書きが外側ループ分だけ発生します。",
+     "FA-1: keeps K_${j}, V_${j} in SRAM and loads Q_${i} in turn. S_${i}${j} is absorbed by Online Softmax inside SRAM, so nothing N×N is ever written to HBM. However, O_${i} is read and written once per outer-loop step."),
+    ("Q_${i}, O_${i} は SRAM 常駐（最後に 1 回だけ HBM 書出）",
+     "Q_${i}, O_${i} stay in SRAM (one HBM write at the end)"),
+    ("FA-2：Q_${i} と未正規化出力 Õ_${i} を SRAM に常駐させ、K_${j}, V_${j} をストリーム読込。α = exp(m_old − m_new) で過去ブロックを厳密修正し、j=3 完了時だけ l_${i} で割って HBM へ書き出します！",
+     "FA-2: keeps Q_${i} and the unnormalized output Õ_${i} in SRAM while streaming K_${j}, V_${j}. α = exp(m_old − m_new) corrects the earlier blocks exactly, and only after j=3 is the result divided by l_${i} and written to HBM."),
+    ("HBM（大容量・低速：0.6〜3.3 TB/s）",
+     "HBM (large, slow: 0.6–3.3 TB/s)"),
+    ("On-Chip SRAM（極小・超高速：~20–33 TB/s）",
+     "On-Chip SRAM (tiny, fast: ~20–33 TB/s)"),
+    ("巨大 N²",
+     "Huge N²"),
+    ("小タイル",
+     "Tiles"),
+    ("HBM に実体化！",
+     "Stored in HBM!"),
+    ("O(N²) で OOM 原因",
+     "O(N²) → OOM"),
+    ("N × N 行列なし",
+     "No N × N matrix"),
+    ("HBM に保存するのは",
+     "HBM keeps only"),
+    ("O と L = m+log(l)",
+     "O and L = m+log(l)"),
+    ("のみ → O(N)",
+     "→ O(N)"),
+    ("計算進捗（概念上の (i, j) ブロック対応）",
+     "Progress (conceptual (i, j) blocks)"),
+    ("■ 黄 = 現在処理中",
+     "■ Yellow = current"),
+    ("■ 緑 = 計算完了",
+     "■ Green = done"),
+    ("※FA-2は行ごと独立並列",
+     "FA-2: rows run in parallel"),
+    ("※FA-1は列ごと外側ループ",
+     "FA-1: outer loop over columns"),
+    ("※標準は一括でHBM往復",
+     "Standard: all via HBM"),
+    ("標準 Attention の SRAM 使い方（非効率）",
+     "How Standard Attention uses SRAM"),
+    ("1. QKᵀ の一部を計算 → すぐ HBM へ書き戻す",
+     "1. Compute part of QKᵀ → write back to HBM"),
+    ("2. Softmax で HBM から再読込 → また HBM へ書戻",
+     "2. Re-read for Softmax → write to HBM again"),
+    ("3. Tensor Core は大半の時間メモリ待ち",
+     "3. Tensor Cores mostly wait for memory"),
+    ("SRAM常駐",
+     "In SRAM"),
+    ("都度読込",
+     "Reloaded"),
+    ("ストリーム",
+     "Streamed"),
+    ("SRAM 内 Fused 演算（タイル (${info.i}, ${info.j})）",
+     "Fused ops inside SRAM (tile (${info.i}, ${info.j}))"),
+    ("← 過去を修正",
+     "← fix the past"),
+    ("★ j=3 完了！ここで 1 回だけ O_${info.i} = Õ_${info.i} / l_${info.i} を HBM へ書出",
+     "★ j=3 done: write O_${info.i} = Õ_${info.i} / l_${info.i} to HBM once"),
+    ("※ Õ はまだ HBM に書かず SRAM 内に保持",
+     "Õ stays in SRAM, not written to HBM yet"),
+    ("※ FA-1: O_${info.i} を HBM へ中間更新（FA-2 で改善）",
+     "FA-1: O_${info.i} updated in HBM each time (improved in FA-2)"),
+]
+
+
 def build_en(pub: pathlib.Path, ja_html: str) -> str:
     style_m = re.search(r'<style>(.*?)</style>', ja_html, re.S)
     script_m = re.search(r'<script>\s*\(function\(\)\{(.*?)\}\)\(\);\s*</script>', ja_html, re.S)
     assert style_m and script_m, 'Failed to extract style/script from flash-attention'
     css = style_m.group(1)
     js = script_m.group(1)
+    for a, b in JS_EN:
+        assert a in js, f'日本語版の文が変わっています: {a}'
+        js = js.replace(a, b)
     js = (js
           .replace('⏸ 一時停止', '⏸ Pause')
           .replace('▶ 再生', '▶ Play')
@@ -71,7 +183,7 @@ def build_en(pub: pathlib.Path, ja_html: str) -> str:
           .replace(' 消費しますが、FlashAttention は ', ', whereas FlashAttention uses only ')
           .replace(' で済みます。', '.')
           .replace(' 算術強度は ', ' Arithmetic intensity jumps from ')
-          .replace(' へ跳ね上がり、', ' to ')
+          .replace(' へ跳ね上がり、', ', ')
           .replace('<strong>演算律速（Tensor Core フル稼働領域）へ到達</strong>します！', '<strong>reaching the compute-bound Tensor Core regime</strong>!')
           .replace('メモリ律速の負荷を大幅に軽減できます。', 'dramatically alleviating the HBM memory bottleneck.'))
 
@@ -105,7 +217,7 @@ def build_en(pub: pathlib.Path, ja_html: str) -> str:
   <div class="wrap">
     <p class="eyebrow">IO-AWARE GPU ALGORITHM &amp; TRANSFORMER ARCHITECTURE</p>
     <h1>FlashAttention 1, 2 &amp; 3 Visualized<br>SRAM Tiling &amp; Online Softmax Lab</h1>
-    <p class="lead">FlashAttention is not an approximation. It computes <strong>exact attention</strong> while keeping all intermediate \(N\times N\) scores inside fast on-chip SRAM — eliminating \(\Theta(N^2)\) HBM reads/writes via <strong>tiling + Online Softmax + backward recomputation</strong>.</p>
+    <p class="lead">FlashAttention is not an approximation. It computes <strong>exact attention</strong> while keeping all intermediate \(N\\times N\) scores inside fast on-chip SRAM — eliminating \(\Theta(N^2)\) HBM reads/writes via <strong>tiling + Online Softmax + backward recomputation</strong>.</p>
     <div class="pills">
       <span>Dao et al. NeurIPS 2022 (FA-1)</span>
       <span>Dao ICLR 2024 (FA-2)</span>
@@ -125,7 +237,7 @@ def build_en(pub: pathlib.Path, ja_html: str) -> str:
 <main class="wrap">
 <section id="lab-anim">
   <h2><span class="no">01</span>Interactive Lab 1: HBM ↔ SRAM Tiling Animation</h2>
-  <p>Switch between <strong>Standard Attention</strong> (materializing giant \(N\times N\) matrices in slow HBM), <strong>FlashAttention-1</strong> (outer loop over \(K, V\)), and <strong>FlashAttention-2</strong> (outer loop over \(Q\) — single write of \(O_i\)).</p>
+  <p>Switch between <strong>Standard Attention</strong> (materializing giant \(N\\times N\) matrices in slow HBM), <strong>FlashAttention-1</strong> (outer loop over \(K, V\)), and <strong>FlashAttention-2</strong> (outer loop over \(Q\) — single write of \(O_i\)).</p>
   <div class="lab-shell">
     <div class="toolbar">
       <button type="button" class="btn sm" data-mode="standard">Standard Attention (O(N²) HBM)</button>
@@ -167,7 +279,7 @@ def build_en(pub: pathlib.Path, ja_html: str) -> str:
         <div class="ctrl"><span class="lbl">GPU Target</span>
           <select id="gpuSel">
             <option value="rtx5070">RTX 5070 (12GB GDDR7, 672 GB/s)</option>
-            <option value="rtx4090">RTX 4090 (24GB GDDR6X, 1.0 TB/s)</option>
+            <option value="rtx5090">RTX 5090 (32GB GDDR7, 1.8 TB/s)</option>
             <option value="a100">A100 80GB (HBM2e, 2.0 TB/s)</option>
             <option value="h100" selected>H100 SXM (80GB HBM3, 3.35 TB/s)</option>
             <option value="b200">B200 (192GB HBM3e, 8.0 TB/s)</option>
@@ -210,6 +322,7 @@ def build_en(pub: pathlib.Path, ja_html: str) -> str:
       <tr><td><strong>FA-3 (NeurIPS 2024)</strong></td><td>Hopper (H100)</td><td>TMA/WGMMA producer-consumer warp specialization, GEMM/Softmax overlap, Hadamard FP8</td><td>~75–85% (H100)</td></tr>
     </tbody>
   </table>
+  <p class="note">This summary stops at version 3. FlashAttention-4, designed for Blackwell (B200), was published in March 2026 (<a href="https://arxiv.org/abs/2603.05451">arXiv:2603.05451</a>).</p>
 </section>
 </main>
 <script>
